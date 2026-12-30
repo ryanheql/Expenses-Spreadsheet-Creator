@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Receipt tracker</title>
+<style>
+:root{color-scheme:light;--bg:#eef2ef;--card:#fff;--ink:#17261f;--mute:#5b6b63;--line:#cbd6cf;--accent:#136f4a;--on:#fff;--bad:#a8321f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#101814;--card:#18241e;--ink:#e6efe9;--mute:#9aada2;--line:#2f4238;--accent:#5fd19d;--on:#06251a;--bad:#ff9a87}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#101814;--card:#18241e;--ink:#e6efe9;--mute:#9aada2;--line:#2f4238;--accent:#5fd19d;--on:#06251a;--bad:#ff9a87}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:52rem;margin:auto;padding:1.25rem 1rem 3rem}
+h1{margin:0;font-size:1.6rem}h2{font-size:1.1rem;margin:2rem 0 .5rem}
+p{color:var(--mute);margin:.25rem 0 1rem}
+button,.btn{font:inherit;font-weight:600;border:1px solid var(--accent);border-radius:6px;padding:.65rem 1rem;background:transparent;color:var(--accent);cursor:pointer;display:inline-block}
+.primary{background:var(--accent);color:var(--on)}
+.row{display:flex;flex-wrap:wrap;gap:.5rem}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+input:focus-visible+.btn,button:focus-visible{outline:3px solid var(--ink)}
+#review{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:1rem;margin-top:1rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.75rem;margin-bottom:1rem}
+label{font-size:.85rem;color:var(--mute)}
+input,select{width:100%;font:inherit;padding:.45rem;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink)}
+#status{min-height:1.5em;margin:.75rem 0 0}
+.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:8px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:.5rem .75rem;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+.n{text-align:right}
+td button{padding:.1rem .5rem;font-size:.85rem}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Receipt tracker</h1>
+<p>Snap a receipt, check the details, save it to your spreadsheet.</p>
+<div class="row">
+ <span><input type="file" id="cam" accept="image/*" capture="environment"><label for="cam" class="btn primary">Take photo</label></span>
+ <span><input type="file" id="pick" accept="image/*" multiple><label for="pick" class="btn">Upload photos</label></span>
+ <button id="manual">Type one in</button>
+</div>
+<p><label>Your Claude API key (stays in this browser)<input id="key" type="password" autocomplete="off"></label></p>
+<p id="status" role="status"></p>
+
+<section id="review" hidden>
+ <div class="grid">
+  <label>Date<input id="f-date" type="date"></label>
+  <label>Store<input id="f-store"></label>
+  <label>Category<select id="f-category"></select></label>
+  <label>Tax<input id="f-tax" type="number" step="0.01"></label>
+  <label>Total<input id="f-total" type="number" step="0.01"></label>
+  <label>Currency<input id="f-currency" maxlength="3"></label>
+ </div>
+ <div class="row"><button id="save" class="primary">Save expense</button><button id="skip">Discard</button></div>
+</section>
+
+<h2>Totals by month</h2>
+<div class="wrap"><table id="sum"></table></div>
+<h2>All expenses</h2>
+<div class="wrap"><table id="list"></table></div>
+<p></p>
+<button id="csv" hidden>Download spreadsheet (CSV)</button>
+</main>
+<script>
+const CATS=['Groceries','Dining','Transport','Household','Shopping','Health','Entertainment','Bills','Other'];
+const FIELDS=['date','store','category','tax','total','currency'];
+const $=id=>document.getElementById(id);
+const say=(t,bad)=>{$('status').textContent=t;$('status').style.color=bad?'var(--bad)':''};
+CATS.forEach(c=>$('f-category').add(new Option(c)));
+let rows=[],queue=[],busy=false;
+const load=(k,d)=>{try{return localStorage.getItem(k)??d}catch(e){return d}};
+const store=list=>localStorage.setItem('expenses',JSON.stringify(list));
+try{rows=JSON.parse(load('expenses','[]'))}catch(e){}
+$('key').value=load('apiKey','');
+$('key').onchange=()=>{try{localStorage.setItem('apiKey',$('key').value.trim())}catch(e){}};
+
+async function readReceipt(blob,prompt){
+ const data=await new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result.split(',')[1]);f.onerror=no;f.readAsDataURL(blob)});
+ const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':$('key').value.trim(),'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+  body:JSON.stringify({model:'claude-sonnet-5-6',max_tokens:4000,messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:'image/jpeg',data}},{type:'text',text:prompt}]}]})});
+ const out=await res.json();
+ if(!res.ok)throw new Error(out.error?.message||res.status);
+ const text=out.content.filter(b=>b.type==='text').map(b=>b.text).join('');
+ return JSON.parse(text.match(/\{[\s\S]*\}/)[0]);
+}
+
+function el(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
+function table(t,head,body,nums){
+ t.replaceChildren();
+ const h=t.insertRow();head.forEach((x,i)=>h.append(el('th',x,nums.includes(i)?'n':'')));
+ body.forEach(r=>{const tr=t.insertRow();r.forEach((x,i)=>{const td=el('td','',nums.includes(i)?'n':'');x instanceof Node?td.append(x):td.textContent=x;tr.append(td)})});
+ if(!body.length){const c=t.insertRow().insertCell();c.colSpan=head.length;c.textContent='No expenses yet. Take a photo of a receipt to start.'}
+}
+function render(){
+ rows.sort((a,b)=>b.date.localeCompare(a.date));
+ const s={};rows.forEach(r=>{const k=[r.date.slice(0,7),r.category,r.currency].join('|');s[k]=(s[k]||0)+r.total});
+ table($('sum'),['Month','Category','Currency','Total'],Object.keys(s).sort().reverse().map(k=>[...k.split('|'),s[k].toFixed(2)]),[3]);
+ table($('list'),['Date','Store','Category','Tax','Total','Currency',''],rows.map(r=>{
+  const b=el('button','Delete');
+  b.onclick=async()=>{
+   if(b.textContent==='Delete'){b.textContent='Confirm delete';return}
+   try{const left=rows.filter(x=>x.id!==r.id);store(left);rows=left;render()}catch(e){say('Couldn’t delete that. Try again.',true)}
+  };
+  return[r.date,r.store,r.category,r.tax.toFixed(2),r.total.toFixed(2),r.currency,b]}),[3,4]);
+ $('csv').hidden=!rows.length;
+}
+
+function show(d){
+ const def={date:new Date().toLocaleDateString('en-CA'),store:'',category:'Other',tax:0,total:'',currency:'CAD'};
+ FIELDS.forEach(f=>$('f-'+f).value=d[f]??def[f]);
+ if(!CATS.includes($('f-category').value))$('f-category').value='Other';
+ $('review').hidden=false;
+}
+
+async function shrink(file){
+ const img=await createImageBitmap(file);
+ const k=Math.min(1,1600/Math.max(img.width,img.height));
+ const c=document.createElement('canvas');c.width=img.width*k;c.height=img.height*k;
+ c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+ return new Promise(r=>c.toBlob(r,'image/jpeg',.85));
+}
+
+async function next(){
+ if(busy||!$('review').hidden||!queue.length)return;
+ if(!$('key').value.trim()){queue=[];say('Enter your API key first, then add the photo again.',true);return}
+ busy=true;say('Reading your receipt…');
+ const file=queue.shift();
+ try{
+  const prompt='Read this receipt. Reply with only JSON: {"is_receipt":boolean,"date":"YYYY-MM-DD"|null,"store":string|null,"category":one of '+JSON.stringify(CATS)+',"tax":number|null,"total":number|null,"currency":3-letter code|null}. total is the final amount paid, including tax and tip. Use null for anything unreadable.';
+  const d=await readReceipt(await shrink(file),prompt);
+  if(d.is_receipt===false){say('That photo doesn’t look like a receipt. Try another.',true)}
+  else{show(d);say('Check the details, then save.'+(queue.length?' '+queue.length+' more waiting.':''))}
+ }catch(e){show({});say('Couldn’t read that photo ('+e.message+'). Fill in the details, or discard and retake it.',true)}
+ busy=false;
+ if($('review').hidden)next();
+}
+
+['cam','pick'].forEach(id=>$(id).onchange=e=>{queue.push(...e.target.files);e.target.value='';next()});
+$('manual').onclick=()=>{show({});say('')};
+$('skip').onclick=()=>{$('review').hidden=true;say('Discarded.');next()};
+$('save').onclick=async()=>{
+ const r={};FIELDS.forEach(f=>r[f]=$('f-'+f).value.trim());
+ if(!r.date||!r.total){say('Add a date and a total first.',true);return}
+ r.total=Number(r.total);r.tax=Number(r.tax)||0;r.currency=r.currency.toUpperCase()||'CAD';
+ r.id=Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+ const dup=rows.some(x=>x.date===r.date&&x.total===r.total&&x.store===r.store);
+ $('save').disabled=true;
+ try{
+  store([...rows,r]);
+  rows.push(r);$('review').hidden=true;render();
+  say(dup?'Saved. This looks like a duplicate, so check the list.':'Saved.');
+  next();
+ }catch(e){say('Couldn’t save. Try again.',true)}
+ $('save').disabled=false;
+};
+$('csv').onclick=async()=>{
+ const q=v=>{let s=String(v);if(typeof v==='string'&&/^[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};
+ const data='\ufeff'+[FIELDS,...rows.map(r=>FIELDS.map(f=>r[f]))].map(a=>a.map(q).join(',')).join('\r\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'text/csv'}));a.download='expenses.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+
+render();
+</script>
+</body>
+</html>
